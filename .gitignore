@@ -1,0 +1,27 @@
+# Node.js dependencies & logs
+node_modules/
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+
+# Local environment & secrets (never commit real API keys)
+.env
+.env.*
+!.env.example
+
+# Saved Playwright auth states & cookies
+.auth/
+auth-state.json
+*.storageState.json
+
+# Walkthrough & Midscene runtime outputs
+walkthrough-output/
+midscene_run/
+playwright-report/
+test-results/
+
+# Python & OS temporary files
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

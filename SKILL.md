@@ -13,8 +13,9 @@ description: "编写、优化或合并 ProcessOn .pos 测试用例库时使用�
 
 按需查阅配套细则与零依赖脚本，主文档与细则口径完全一致：
 
-- [`references/context-and-walkthrough.md`](./references/context-and-walkthrough.md)：上下文与被测页面走查细则——Web UI 目标 URL 与深度档位前置确认硬门禁、**被测页面实时浏览器走查**（支持登录态/Live View 接管、逐页签/菜单/下拉/弹窗点开走查、截图留证与 console/network 核查）、需求/飞书读取与无 PRD 场景实测推进，以及源码作为辅助证据的核实要点。
+- [`references/context-and-walkthrough.md`](./references/context-and-walkthrough.md)：上下文与被测页面走查细则——Web UI 目标 URL 与深度档位前置确认硬门禁、**跨环境浏览器走查能力适配表**（Playwright + Midscene.js 本地双模式脚本 / dokod Browser / Playwright MCP / `playwright-cli`）、逐页签/菜单/弹窗点开走查、截图留证与控制台/网络核查、无 PRD 场景推进及可用源码辅助核实。
 - [`references/design-and-delivery.md`](./references/design-and-delivery.md)：设计与交付/交互细则——页面元素映射表、输入/弹窗全套校验矩阵、「类型 × 状态 × 页签」对照表与参数化写法、标题纯净与三字段防代码标识符泄露规范、鲜活上下文独立审查、预览确认门禁、独立新建与合并宿主 `.pos` 保护规则及离线校验清单。
+- [`scripts/walkthrough/`](./scripts/walkthrough/)：开箱即用的 **Playwright + Midscene.js 双模式页面走查工具**（默认 Playwright 基础采证模式免视觉模型 Key 直接运行；配置 `.env` 后可启用 Midscene AI 视觉走查模式）。
 - [`scripts/validate_pos.py`](./scripts/validate_pos.py)：零第三方依赖离线校验脚本，对 `.pos` 做 ProcessOn v5.0 结构完整性、宿主合并保护与 7 项量化自检门禁校验。
 
 ## 从准备到交付的四步（顺序不能变）
@@ -41,10 +42,10 @@ description: "编写、优化或合并 ProcessOn .pos 测试用例库时使用�
 ### 第二步 ⭐ 上下文分析、被测页面实时走查与逐元素过维度（见第二节、第三节及 `references/context-and-walkthrough.md`）
 
 1. **Web UI 目标 URL 与深度档位前置确认（硬门禁）**：只要测试范围涉及 Web 页面且用户尚未提供明确的目标 URL（也未明确放弃实时走查），**必须先用一次简洁确认问清目标页面 URL 与测试深度档位（`Smoke` / `Standard`[默认] / `Comprehensive`）**。静态截图、需求文档、源码或 worktree 切换均不能替代实时页面走查；除非已有明确的用户记忆记录目标 URL 或跳过偏好，否则必须由用户本人确认，**绝不把「跳过实时走查」作为默认或推荐选项**（详见 `references/context-and-walkthrough.md` 第一节）。
-2. **被测页面实时浏览器走查（核心取证主线）**：
-   - 确认 URL 后打开被测页面（需登录态时支持已保存登录或 Live View 人工接管），按深度档位走通真实用户路径；
+2. **被测页面实时浏览器走查（核心取证主线，跨环境通用）**：
+   - 确认 URL 后按当前环境选择可用浏览器工具打开被测页面（本地直接运行 `scripts/walkthrough/walkthrough.mjs` 的 Playwright / Midscene 双模式，或使用环境内置浏览器 / Playwright MCP / `playwright-cli`；需登录态时支持有头人工登录并保存 `storageState` 或云端 Live View 接管）；
    - **主动点开所有隐藏载体**：逐页签、逐下拉、逐行内 `…` 更多菜单、逐右键菜单、逐弹窗与横幅入口真实点开核对，绝不只停留在默认视图；
-   - **截图留证与报错抓取**：在关键页面与状态切换点按序截屏（可按需打包走查截图 `.zip` 交付），同步检查浏览器 `console` 报错与失败的 `network` 请求，发现运行时报错立即列为高优先级风险。
+   - **截图留证与报错抓取**：在关键页面与状态切换点按序截屏（可按需一键打包走查截图 `.zip` 交付），同步检查浏览器控制台（`console` / `pageerror`）报错与失败的网络请求（4xx/5xx/请求失败），发现运行时报错立即列为高优先级风险。
 3. **结合需求上下文与可用源码辅助核实**：
    - 有 PRD / 飞书文档 / 原型时先提炼业务规则与角色权限；无 PRD 时也能基于页面实测推进，严格区分**已定口径**、**页面实测现象**与**待确认假设**（`待确认：<缺少的业务口径>`）；
    - 有本地或仓库源码可查时，将其作为**辅助证据**补全当前测试环境不易造出来的状态与约束（重名策略、字段上限、按钮启用/禁用条件、内置能力清单、未连接/授权异常/达上限等全状态矩阵与跨页签联动），不靠猜，也不因当前环境仅可见部分状态而漏测。

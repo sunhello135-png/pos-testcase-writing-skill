@@ -1,40 +1,101 @@
 # pos-testcase-writing
 
-用于编写、优化和合并 **ProcessOn `.pos` 测试用例库**的中文 Agent Skill。它把宿主库盘点、**上下文分析与被测页面实时浏览器走查（Live Browser UI Walkthrough）**、6 层模块划分、输入/弹窗校验矩阵、风险定级、纯净标题与 7 项量化自检门禁、预览确认以及 `.pos` 离线校验整理成一套可直接落地的规范与轻量工具。
+用于编写、优化和合并 **ProcessOn `.pos` 测试用例库**的中文 Agent Skill，自带开箱即用的 **Playwright + Midscene.js 双模式被测页面走查工具**与 **`.pos` 离线校验脚本**。
 
-完整主规范见 [SKILL.md](./SKILL.md)，配套细则与零依赖离线校验脚本见下方目录说明。
+不绑定单一平台——无论是 **Claude Code、Codex、Cursor、dokod** 还是**纯命令行**，拉下仓库即可直接跑通「实机走查采证 → 预览确认 → 生成并校验 `.pos`」完整闭环。
+
+## 3 步快速上手（拉下来就能用）
+
+### 第 1 步：克隆安装 Skill
+
+```bash
+# 安装到个人 Skill 目录（以 Claude Code 为例；Codex / Cursor / 项目级目录按需替换路径）
+mkdir -p ~/.claude/skills
+git clone https://github.com/sunhello135-png/pos-testcase-writing-skill.git ~/.claude/skills/pos-testcase-writing
+```
+
+> 仓库名是 `pos-testcase-writing-skill`，安装目录和 skill 名称使用 **`pos-testcase-writing`**。如只给单个项目使用，可克隆到 `.claude/skills/pos-testcase-writing` 或 `.agents/skills/pos-testcase-writing`。
+
+### 第 2 步：运行被测页面实时走查（Playwright 免 Key 直接跑 / 可选 Midscene AI 视觉模式）
+
+```bash
+cd ~/.claude/skills/pos-testcase-writing/scripts/walkthrough
+npm install
+npx playwright install chromium
+
+# 模式 A：Playwright 基础采证模式（无需任何视觉模型 Key，开箱即可跑通）
+node walkthrough.mjs --url https://example.com --zip
+
+# 如被测系统需要登录：有头打开浏览器，人工登录后按回车继续并保存登录态
+node walkthrough.mjs \
+  --url https://staging.example.com/drive \
+  --headed --pause-for-login \
+  --save-auth ./.auth/staging.json \
+  --click-tabs --zip
+
+# 模式 B：Midscene.js AI 视觉走查模式（需先 cp .env.example .env 填入模型 Key）
+cp .env.example .env   # 填入 MIDSCENE_MODEL_* 四个变量
+node walkthrough.mjs \
+  --mode midscene \
+  --url https://staging.example.com/drive \
+  --auth ./.auth/staging.json \
+  --tasks ./walkthrough.example.yaml --zip
+```
+
+执行完成后，输出目录会生成：
+- `walkthrough-report.json`（结构化控件清单、console/pageerror/network 报错与步骤明细，可直接喂给 AI 写测试用例与元素映射表）；
+- `walkthrough-summary.md`（人类可读走查摘要）；
+- `screenshots/01-*.png` 与可选的 `walkthrough-screenshots.zip`；
+- Midscene 模式下额外生成 Midscene 可视化 HTML 报告（位于 `midscene_run/report/`）。
+
+### 第 3 步：对话生成预览，确认后产出并离线校验 `.pos`
+
+在 Agent 对话中调用 `/pos-testcase-writing`（把需求文件、走查报告 `walkthrough-report.json` / 截图目录和宿主 `.pos` 路径提供给它），确认结构预览并生成正式 `.pos` 后，执行离线校验：
+
+```bash
+# 独立新建 .pos 离线校验
+python3 scripts/validate_pos.py --target ./out/新模块用例.pos
+
+# 合并进宿主 .pos 后对照校验（原节点保护 + 7 项量化自检门禁）
+python3 scripts/validate_pos.py \
+  --target ./cases/产品测试用例.pos \
+  --host ./cases/产品测试用例.backup.pos
+```
+
+---
 
 ## 目录结构
 
 ```text
 pos-testcase-writing/
-├── README.md                          # 使用说明、核心约定与安装指南
-├── SKILL.md                           # 主规范入口（四步流程、6 层结构、定级、门禁与交付）
+├── .gitignore                                 # 忽略 node_modules、.env、.auth、walkthrough-output、midscene_run
+├── README.md                                  # 快速上手、核心约定与文档索引
+├── SKILL.md                                   # 主规范入口（四步流程、6 层结构、定级、门禁与交付）
 ├── references/
-│   ├── context-and-walkthrough.md     # 上下文与被测页面走查细则（Web UI URL 硬门禁、实机页面走查、无 PRD 推进、可用源码辅助核实）
-│   └── design-and-delivery.md         # 设计与交付/交互细则（元素映射、校验矩阵、标题规范、独立审查、预览门禁与 .pos 校验）
+│   ├── context-and-walkthrough.md             # 上下文与被测页面走查细则（URL 硬门禁、跨环境适配表、实机走查、无 PRD 推进、源码辅助核实）
+│   └── design-and-delivery.md                 # 设计与交付/交互细则（元素映射、校验矩阵、标题规范、独立审查、预览门禁与 .pos 校验）
 └── scripts/
-    └── validate_pos.py                # 零依赖离线校验脚本：校验 .pos 结构、宿主合并保护与 7 项量化自检门禁
+    ├── validate_pos.py                        # 零依赖 Python 3 离线校验脚本（结构、宿主保护与 7 项门禁）
+    └── walkthrough/
+        ├── package.json                       # 独立 Node 依赖（playwright + @midscene/web + dotenv + js-yaml）
+        ├── .env.example                       # Midscene 官方模型环境变量模板（无真实密钥）
+        ├── walkthrough.example.yaml           # Midscene 自然语言走查任务配置示例
+        └── walkthrough.mjs                    # Playwright 基础采证 + Midscene.js AI 视觉双模式走查 CLI
 ```
 
-## 用途
-
-- **补充需求用例**：先读取宿主 `.pos` 目标子树，复用已有模块与分组，减少重复覆盖。
-- **被测页面实机走查取证**：涉及 Web 页面时先确认目标 URL 与测试深度，打开真实浏览器逐页签、逐下拉、逐行内 `…` 菜单与弹窗点开走查，截屏留证并核查 `console`/`network` 报错；有可用源码时辅助补全当前环境不易造出来的状态、边界常量与重名策略。
-- **规范 6 层结构与小模块粒度**：只按真实页面功能建树，独立功能拆清、行内更多/管理菜单合理收拢，省略 0 条空分组与占位文案。
-- **合并增量用例并保护宿主**：在宿主 `.pos` 中原地追加，默认保留原节点 ID、标题、内容和图标；先提供 HTML/Markdown 结构预览确认，再生成并离线校验正式 `.pos`。
-- **维护多变体与跨页签功能**：按「类型变体 × 全状态 × 全页签」做三维穷举，用例树采用主干加差异分支与类型参数化落地。
-
-适合已有 ProcessOn 思维导图用例库或需要新建 `.pos` 用例库、持续迭代维护的测试工作。
+---
 
 ## 核心约定
+
+完整规则见 [SKILL.md](./SKILL.md)、[references/context-and-walkthrough.md](./references/context-and-walkthrough.md) 与 [references/design-and-delivery.md](./references/design-and-delivery.md)。
 
 | 方面 | 约定 |
 | --- | --- |
 | 四步顺序 | 1. 先读宿主库（或真实 `.pos` 导出样本）→ 2. 上下文分析与被测页面实时浏览器走查（辅以可用源码核实），逐元素过维度 → 3. 一次性集中问清待确认项再起草 → 4. 过 7 项量化自检门禁先出 HTML/Markdown 预览，确认后再生成正式 `.pos` |
 | Web UI 走查硬门禁 | 涉 Web 页面且未提供明确目标 URL（或未明确放弃实时走查）时，先确认目标 URL 与深度档位（`Smoke` / `Standard`[默认] / `Comprehensive`）；静态截图与源码均不替代实机走查，也不得将「跳过走查」设为默认选项 |
-| 被测页面实机走查 | 支持登录态 / Live View 人工接管；逐页签、下拉、行内 `…` 菜单、右键菜单与弹窗真实点开走查，按序截图留证（可打包 `.zip`）并抓 `console`/`network` 报错；无 PRD 时区分已定口径、页面实测现象与待确认假设 |
-| 可用源码辅助核实 | 有本地/仓库源码时作为辅助证据补全页面当前环境不易造出的规则（字段上限、重名策略、按钮禁用态、内置能力清单、未连接/异常/达上限等全状态与跨页签联动），不替代实机页面走查 |
+| 跨环境走查能力 | 不绑定单一平台：支持本仓库 Playwright + Midscene 本地脚本、dokod Browser、Playwright MCP、`playwright-cli` 等多种浏览器走查方式 |
+| 被测页面实机走查 | 支持有头人工登录与 `storageState` 登录态复用；逐页签、下拉、行内 `…` 菜单、右键菜单与弹窗真实点开走查，按序截图留证（可打包 `.zip`）并抓 `console`/`pageerror`/`network` 报错；无 PRD 时区分已定口径、页面实测现象与待确认假设 |
+| 可用源码辅助核实 | 有本地/仓库源码时作为辅助证据补全当前环境不易造出的规则（字段上限、重名策略、按钮禁用态、内置能力清单、未连接/异常/达上限等全状态与跨页签联动），不替代实机页面走查 |
 | 6 层模块结构 | `模块（页面）→ 子模块（页签/视图）→ 功能点/区域 → 小模块 → 正常/异常/边界场景（空组省略）→ 用例 → 前置 / 操作 / 预期`；只按真实页面功能建树，不建底层技术伪模块，不用需求编号命名模块 |
 | 小模块粒度 | 防两个极端：独立功能拆清（如上传/添加链接/新建文件夹/预览），行内更多菜单归入对应操作或统一收拢为「管理菜单」一个小模块 |
 | 逻辑维度与校验矩阵 | 列表/搜索/统计逐格填规则；带输入或弹窗的操作必跑 9 项全套校验矩阵（空值、长度边界、非法字符、重名策略、弹窗关闭无残留、按钮禁用与防重、成功联动、失败残留、位置覆盖），矩阵空格 = 0 |
@@ -48,74 +109,62 @@ pos-testcase-writing/
 | 合并保护与校验 | 宿主原地合并，默认保留原节点 ID/标题/内容/图标；离线校验与「实际导入 ProcessOn 验证」明确分开汇报 |
 | 交付语言与署名 | 全程中文，交付文档署名 **Sun** |
 
-## 离线校验脚本用法（零第三方依赖）
+---
 
-`scripts/validate_pos.py` 仅依赖 **Python 3 标准库**，可直接对独立新建或合并后的 `.pos` 执行离线结构、宿主保护与量化门禁校验：
+## 走查工具详细参数与 Midscene.js 官方文档核查
 
-```bash
-# 独立新建 .pos 离线校验
-python3 scripts/validate_pos.py --target ./out/新模块用例.pos
-
-# 合并进宿主 .pos 后对照校验（检查原节点保护、新增去重、标题噪音与三字段完整性）
-python3 scripts/validate_pos.py \
-  --target ./cases/产品测试用例.pos \
-  --host ./cases/产品测试用例.backup.pos
-
-# 输出 JSON 供流水线消费（全库严格检查可加 --check-all）
-python3 scripts/validate_pos.py --target ./cases/产品测试用例.pos --format json
-```
-
-> 说明：`validate_pos.py` 仅完成离线 JSON 结构、宿主保护与编写规范校验，不代表已完成 ProcessOn 实际导入验证。
-
-## 安装方法
-
-以下以 **Claude Code** 为例（其他支持 `SKILL.md` 的 Agent 工具按对应目录放置即可）。个人 skill 放在 `~/.claude/skills/`，项目 skill 放在项目根目录的 `.claude/skills/`；目录规则与调用方式见 [Claude Code 官方文档](https://code.claude.com/docs/en/skills)。
-
-### 准备条件
-
-- 已安装 Git、Python 3 和支持本地 `SKILL.md` 的 AI 工具。
-- 需要执行被测页面实时走查时，确保所使用的 Agent 环境具备浏览器能力（如 `playwright-cli` 或云端浏览器）。
-- 本仓库为**公开仓库**，可直接克隆。
-
-以下命令适用于 macOS / Linux 终端。
-
-### 方式一：个人安装
-
-安装到个人目录，供多个项目使用：
+### 1. `scripts/walkthrough/walkthrough.mjs` 常用参数
 
 ```bash
-mkdir -p ~/.claude/skills
-git clone https://github.com/sunhello135-png/pos-testcase-writing-skill.git ~/.claude/skills/pos-testcase-writing
+# 查看完整参数说明
+node scripts/walkthrough/walkthrough.mjs --help
+
+# Playwright 基础模式（巡检可见页签 + 打包截图 zip）
+node scripts/walkthrough/walkthrough.mjs \
+  --url https://staging.example.com/drive \
+  --auth ./.auth/staging.json \
+  --click-tabs --zip
+
+# Midscene 模式：命令行直接传自然语言步骤（无需写 YAML）
+node scripts/walkthrough/walkthrough.mjs \
+  --mode midscene \
+  --url https://staging.example.com/drive \
+  --auth ./.auth/staging.json \
+  --task "点击快速添加按钮展开下拉菜单" \
+  --task "点击新建文件夹打开弹窗" \
+  --zip
+
+# Midscene 模式：运行自定义 YAML 任务配置（或 --midscene-yaml 运行官方原生 YAML）
+node scripts/walkthrough/walkthrough.mjs \
+  --mode midscene \
+  --tasks ./scripts/walkthrough/walkthrough.example.yaml \
+  --zip
 ```
 
-仓库名是 `pos-testcase-writing-skill`，安装目录和 skill 名称使用 **`pos-testcase-writing`**。
+### 2. Midscene.js 官方文档核查链接
 
-### 方式二：项目安装
+本工具的 Midscene 接入方式（`@midscene/web/playwright` 的 `PlaywrightPageAgent` 及 4 个标准环境变量）均严格对照 Midscene.js 官方文档实现，方便使用者随时核查最新变更：
 
-如果只想在某个项目中使用，在该项目根目录执行：
+- 中文官网首页：https://midscenejs.com/zh/
+- Web / Playwright SDK（`PlaywrightPageAgent` / `PlaywrightAgent` / `PlaywrightBrowserAgent`）：https://midscenejs.com/zh/web-api-reference.html
+- 接入 Playwright Test（`PlaywrightAiFixture`）：https://midscenejs.com/zh/integrate-with-playwright.html
+- 使用模型 API Key（`MIDSCENE_MODEL_BASE_URL` / `MIDSCENE_MODEL_API_KEY` / `MIDSCENE_MODEL_NAME` / `MIDSCENE_MODEL_FAMILY`）：https://midscenejs.com/zh/model-common-config.html
+- 模型高级配置与调试：https://midscenejs.com/zh/model-config.html
+- 使用 YAML 格式的自动化脚本：https://midscenejs.com/zh/automate-with-scripts-in-yaml.html
+- 通用 Agent API（`aiAct` / `aiQuery` / `aiAssert` / `runYaml`）：https://midscenejs.com/zh/api.html
+- MCP 集成下线说明（官方已退役独立 MCP Server，推荐改用 SDK / YAML / Skills + CLI）：https://midscenejs.com/zh/mcp.html
 
-```bash
-mkdir -p .claude/skills
-git clone https://github.com/sunhello135-png/pos-testcase-writing-skill.git .claude/skills/pos-testcase-writing
-```
+---
 
-此方式会在项目中创建独立的 Git 仓库。若要将 skill 随宿主项目一起提交，可将本仓库的 `SKILL.md`、`references/` 与 `scripts/` 一并复制到 `.claude/skills/pos-testcase-writing/` 下，由宿主项目管理。
+## 更新与使用示例
 
-### 已有安装与更新
-
-如果目标位置已有同名目录，`git clone` 会停止。先检查它是 Git 安装还是手工复制，并保留本地修改。
-
-通过上面的个人安装命令克隆后，可执行：
+### 更新已有安装
 
 ```bash
 git -C ~/.claude/skills/pos-testcase-writing pull --ff-only
 ```
 
-项目安装时，将路径换为 `.claude/skills/pos-testcase-writing`。手工复制的安装需同步更新 `SKILL.md`、`references/` 与 `scripts/`。
-
-## 使用示例
-
-安装后，在对话中输入 `/pos-testcase-writing`，并提供具体任务、目标页面 URL（如未提供，Agent 会先向你确认目标 URL 与测试深度）、需求资料及宿主 `.pos` 文件路径。
+如项目内手工复制安装，请同步更新 `SKILL.md`、`references/` 与 `scripts/`。
 
 ### 示例一：实机走查被测页面并给宿主库补充用例
 
@@ -127,10 +176,10 @@ git -C ~/.claude/skills/pos-testcase-writing pull --ff-only
 宿主用例库：./cases/产品测试用例.pos
 目标位置：云盘 → 我的文件 → 快速添加
 
-请先打印目标功能点的完整子树，再打开测试页面做实时浏览器走查（逐个点开快速添加菜单、
+请先打印目标功能点的完整子树，再对测试页面做实时浏览器走查（逐个点开快速添加菜单、
 行内更多菜单与新建文件夹弹窗，检查 console/network 报错并留存走查截图）。
 集中问清待确认项后，先给我一份 Markdown 结构预览（含页面元素映射表与校验矩阵），
-等我确认后再合并到宿主 .pos 并运行离线校验。
+等我确认后再合并到宿主 .pos 并运行 scripts/validate_pos.py 离线校验。
 ```
 
 ### 示例二：无 PRD 场景实测页面 + 辅助源码补全多状态与跨页签覆盖
@@ -174,9 +223,7 @@ Bug 记录：./docs/bug-123.md
 2. **页面元素映射表、元素覆盖表与输入/弹窗校验矩阵**：每个可见元素（含展开态菜单与弹窗字段）的落点，以及 0 空格的逻辑维度与校验矩阵。
 3. **「类型 × 状态 × 页签」对照表**（涉及多类型、内置能力、多状态或跨页签时）：列出实测/辅助源码依据与覆盖落点。
 4. **总量前后对比**：节点数、用例数、图标数，以及 P0 / P1 / P2 分布（不设人为配额）。
-5. **7 项量化自检门禁与离线校验结果**：含 `validate_pos.py` 校验结果、宿主保护明细，并明确区分「离线校验通过」与「实际导入 ProcessOn 验证状态」。
-6. **关键断言、风险与已定口径**：反向断言、身份分离、能力对照、成对差异、实时走查发现的 `console`/`network` 报错及线上已复现不一致。
+5. **7 项量化自检门禁与离线校验结果**：含 `scripts/validate_pos.py` 校验结果、宿主保护明细，并明确区分「离线校验通过」与「实际导入 ProcessOn 验证状态」。
+6. **关键断言、风险与已定口径**：反向断言、身份分离、能力对照、成对差异、实时走查发现的 `console`/`pageerror`/`network` 报错及线上已复现不一致。
 7. **既有用例修订清单**：需修订的位置与原因；有授权删改或节点重挂载时逐条列明。
 8. **待产品确认事项**：仅记录确实需要产品回答的问题，并保留上轮尚未解决的事项。
-
-具体规则与边界以 [SKILL.md](./SKILL.md)、[references/context-and-walkthrough.md](./references/context-and-walkthrough.md) 和 [references/design-and-delivery.md](./references/design-and-delivery.md) 为准。

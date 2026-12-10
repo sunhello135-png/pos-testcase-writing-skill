@@ -1,0 +1,38 @@
+# Midscene AI 视觉走查任务配置示例
+# 用法：
+#   node walkthrough.mjs --mode midscene --url https://staging.example.com/drive \
+#     --tasks ./walkthrough.example.yaml --zip
+#
+# 说明：
+# - 命令行传了 --url 时以命令行为准；未传时使用这里的 url。
+# - 每个步骤支持：
+#   - name: 步骤名称（用于截图命名和报告汇总）
+#   - action: 传给 agent.aiAct(...) 的自然语言操作（可选）
+#   - query: 传给 agent.aiQuery(...) 的结构化信息提取指令（可选）
+#   - assert: 传给 agent.aiAssert(...) 的页面状态断言（可选）
+#   - waitMs: 步骤后额外等待毫秒数（可选，默认 600）
+#   - fullPage: 截图是否截取整页（可选，默认 false 仅视口）
+
+url: "https://staging.example.com/drive"
+viewport: "1440x900"
+
+tasks:
+  - name: "盘点顶部页签与主操作按钮"
+    query: "{ tabs: string[], primaryButtons: string[], emptyStateVisible: boolean }，提取页面顶部所有页签名称、主操作区按钮文案，以及当前是否为空状态"
+
+  - name: "点开新建或快速添加下拉菜单"
+    action: "点击页面上的「新建」或「快速添加」按钮，展开下拉菜单"
+    query: "string[]，列出当前展开的下拉菜单中的所有选项文案与置灰项"
+
+  - name: "打开新建文件夹弹窗并检查默认按钮状态"
+    action: "点击下拉菜单中的「新建文件夹」打开弹窗"
+    query: "{ dialogTitle: string, fields: string[], submitButtonText: string, submitDisabled: boolean }，提取弹窗标题、输入项和确认按钮状态"
+    assert: "新建文件夹弹窗已打开，且输入框为空时确认按钮处于禁用或未提交状态"
+
+  - name: "关闭弹窗并展开行内更多菜单"
+    action: "按 ESC 或点击取消关闭弹窗，然后点击列表第一条记录右侧的「…」更多菜单按钮"
+    query: "string[]，列出展开的行内更多菜单中的全部操作项"
+
+  - name: "切换至第二个页签检查跨页签视图"
+    action: "点击关闭当前菜单后，切换到顶部第二个页签"
+    query: "{ activeTab: string, visibleActions: string[] }，记录切换后的当前页签名称及可见操作按钮"

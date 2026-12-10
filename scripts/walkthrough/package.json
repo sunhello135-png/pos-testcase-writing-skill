@@ -1,0 +1,21 @@
+{
+  "name": "pos-testcase-walkthrough",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Playwright + Midscene.js dual-mode live Web UI walkthrough tool for pos-testcase-writing skill",
+  "scripts": {
+    "walk": "node ./walkthrough.mjs",
+    "install:browser": "playwright install chromium"
+  },
+  "dependencies": {
+    "@midscene/web": "^1.19.2",
+    "@playwright/test": "^1.52.0",
+    "dotenv": "^16.4.7",
+    "js-yaml": "^4.1.0",
+    "playwright": "^1.52.0"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  }
+}
