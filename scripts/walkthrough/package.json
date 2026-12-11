@@ -3,8 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Playwright + Midscene.js dual-mode live Web UI walkthrough tool for pos-testcase-writing skill",
+  "description": "Playwright step-by-step Agent session + batch + optional Midscene.js live Web UI walkthrough tool for pos-testcase-writing skill",
   "scripts": {
+    "session": "node ./session.mjs",
     "walk": "node ./walkthrough.mjs",
     "install:browser": "playwright install chromium"
   },

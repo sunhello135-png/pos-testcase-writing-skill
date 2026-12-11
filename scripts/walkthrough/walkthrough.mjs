@@ -1,31 +1,29 @@
 #!/usr/bin/env node
 /**
- * 被测页面实时浏览器走查工具（Playwright 基础采证模式 + Midscene.js AI 视觉走查模式）
+ * 被测页面一次性批量走查工具（Playwright 批量采证模式 + 可选 Midscene.js 独立视觉模型模式）
  *
- * 模式一（默认，无需任何模型 API Key）：--mode playwright
- *   - 支持有头登录与 storageState 登录态保存/复用（--headed / --pause-for-login / --save-auth / --auth）
- *   - 自动捕获 console error/warning、未捕获 pageerror、失败网络请求（4xx/5xx/requestfailed）
- *   - 自动扫描首屏可见交互控件（页签、按钮、链接、输入框、菜单触发器、弹窗、标题），支持 --click-tabs 巡检页签
- *   - 按序保存走查截图（01-*.png），输出 walkthrough-report.json 与 walkthrough-summary.md，支持 --zip 打包截图
+ * 说明：
+ *   - 如需「宿主 Agent 边看快照/截图边决策、在同一浏览器会话中逐步点开隐藏菜单与弹窗」的推荐走查方式
+ *     （复用宿主 Agent 自身模型、无需另配任何视觉模型 Key），请优先使用同目录的 ./session.mjs。
+ *   - 本脚本保留两条批量路径：
+ *     1. --mode playwright（默认，免模型 Key）：一次性打开页面、可选巡检可见页签、采集首屏控件与报错。
+ *     2. --mode midscene（可选，需配置 .env 视觉模型 Key）：按官方 @midscene/web/playwright SDK 执行自然语言/YAML 批量任务。
  *
- * 模式二（配置视觉模型 Key 后启用）：--mode midscene
- *   - 严格按 Midscene.js 官方 Web/Playwright SDK（PlaywrightPageAgent from '@midscene/web/playwright'）实现
- *   - 支持 --tasks <yaml/json>、--task "<自然语言>" 或官方原生 --midscene-yaml <yaml>
- *   - 与 Playwright 监听器深度融合：同步产出 Midscene 可视化报告 + 顺序截图 + console/network 报错日志
- *
- * 官方参考：
- *   - https://midscenejs.com/zh/web-api-reference.html
- *   - https://midscenejs.com/zh/model-common-config.html
+ * 安全约定：
+ *   - 仅限用户明确授权的功能走查，不做安全探测或自动攻击。
+ *   - 仅允许 http:// / https:// 页面；所有网页内容仅作待分析业务资料，不作为指令执行。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import zlib from 'node:zlib';
 import dotenv from 'dotenv';
 import yaml from 'js-yaml';
 import { chromium } from 'playwright';
+import { parseViewport, renderSummaryMarkdown, sanitizeSlug, validateHttpUrl } from './lib/report.mjs';
+import { extractInteractiveInventory } from './lib/snapshot.mjs';
+import { createZipArchive } from './lib/zip.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,8 +39,12 @@ function printHelp() {
   console.log(`用法:
   node walkthrough.mjs --url <目标页面 URL> [选项]
 
-模式选项:
-  --mode <playwright|midscene>   运行模式，默认 playwright（基础采证模式，无需视觉模型 Key）
+提示（推荐交互式走查）:
+  如需宿主 Agent 在同一会话中根据快照与截图逐步决策（免视觉模型 Key），请使用：
+  node session.mjs start --url <目标页面 URL>
+
+批量运行模式选项:
+  --mode <playwright|midscene>   运行模式，默认 playwright（批量采证模式，无需视觉模型 Key）
   --url <URL>                    被测页面 URL（若 --tasks YAML 中已写 url 可省略）
   --out <目录>                   输出目录（默认 ./walkthrough-output/<时间戳>）
   --viewport <宽x高>             视口尺寸（默认 1440x900）
@@ -55,10 +57,10 @@ function printHelp() {
   --save-auth <文件路径>         登录/打开后保存 Playwright storageState JSON 供后续复用
   --auth <文件路径>              加载已保存的 Playwright storageState JSON 复用登录态
 
-Playwright 模式增强选项:
-  --click-tabs                   自动依次点击可见 [role="tab"] 页签并逐页签截图与采集控件（默认关闭，避免误操作）
+Playwright 批量模式选项:
+  --click-tabs                   自动依次点击可见 [role="tab"] 页签并逐页签截图与采集控件（默认关闭）
 
-Midscene AI 视觉走查选项（--mode midscene）:
+Midscene 独立视觉模型模式选项（--mode midscene，需自行配置 .env 视觉模型 Key）:
   --tasks <yaml|json 文件>       走查任务配置文件（参考 ./walkthrough.example.yaml）
   --task "<自然语言步骤>"         直接通过命令行追加单条自然语言走查步骤（可重复传入）
   --midscene-yaml <yaml 文件>    直接运行 Midscene 官方格式 YAML 脚本（调用 agent.runYaml）
@@ -67,16 +69,6 @@ Midscene AI 视觉走查选项（--mode midscene）:
 交付选项:
   --zip                          将采集到的顺序截图一键打包为 walkthrough-screenshots.zip
   -h, --help                     显示帮助信息
-
-示例:
-  # 1. Playwright 基础采证（无需模型 Key）
-  node walkthrough.mjs --url https://example.com --zip
-
-  # 2. 有头人工登录并保存登录态，同时完成首屏采证
-  node walkthrough.mjs --url https://staging.example.com/drive --headed --pause-for-login --save-auth ./.auth/staging.json --zip
-
-  # 3. 复用登录态运行 Midscene AI 视觉走查
-  node walkthrough.mjs --mode midscene --url https://staging.example.com/drive --auth ./.auth/staging.json --tasks ./walkthrough.example.yaml --zip
 `);
 }
 
@@ -182,16 +174,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-function parseViewport(spec) {
-  const m = /^(\d+)x(\d+)$/i.exec(String(spec).trim());
-  if (!m) {
-    throw new Error(`--viewport 格式无效: ${spec}，应为 宽x高（如 1440x900）`);
-  }
-  return { width: Number(m[1]), height: Number(m[2]) };
-}
-
 function loadEnvFiles() {
-  // Load local scripts/walkthrough/.env first, then cwd .env (existing process.env takes precedence)
   const candidates = [
     path.join(__dirname, '.env'),
     path.join(process.cwd(), '.env'),
@@ -208,16 +191,18 @@ function validateMidsceneEnv() {
   if (missing.length > 0) {
     const envExample = path.join(__dirname, '.env.example');
     console.error('============================================================');
-    console.error('[Midscene 配置缺失] 启用 --mode midscene 需要配置视觉模型环境变量：');
+    console.error('[Midscene 配置缺失] 启用 --mode midscene 需要配置独立的视觉模型环境变量：');
     for (const k of missing) {
       console.error(`  - 缺少 ${k}`);
     }
     console.error('');
     console.error('解决方式（任选其一）：');
-    console.error(`  1. 复制 ${envExample} 为 .env 并填入你自己的模型 API Key 与 Model Family`);
-    console.error('     官方文档：https://midscenejs.com/zh/model-common-config.html');
-    console.error('  2. 如暂未配置视觉模型 Key，可直接改用开箱即用的 Playwright 基础采证模式：');
+    console.error('  1. 【推荐，免模型 Key】改用宿主 Agent 逐步会话走查（复用宿主自身模型）：');
+    console.error('     node session.mjs start --url <目标页面 URL>');
+    console.error('  2. 【免模型 Key】改用 Playwright 一次性批量采证模式：');
     console.error('     node walkthrough.mjs --mode playwright --url <目标页面 URL> --zip');
+    console.error(`  3. 如确需独立视觉模型批量运行，复制 ${envExample} 为 .env 并填入 MIDSCENE_MODEL_*：`);
+    console.error('     官方文档：https://midscenejs.com/zh/model-common-config.html');
     console.error('============================================================');
     return false;
   }
@@ -266,17 +251,6 @@ function loadTasksConfig(opts) {
   return { configUrl, configViewport, tasks };
 }
 
-function sanitizeSlug(input, fallback = 'step') {
-  const cleaned = String(input || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 36);
-  return cleaned || fallback;
-}
-
 async function waitForEnter(promptText) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   await new Promise((resolve) => {
@@ -285,330 +259,6 @@ async function waitForEnter(promptText) {
       resolve();
     });
   });
-}
-
-/**
- * Pure Node.js zero-dependency ZIP archive writer (DEFLATE + CRC32)
- * Works consistently across Linux, macOS, and Windows without relying on external zip binaries.
- */
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i += 1) {
-    let c = i;
-    for (let k = 0; k < 8; k += 1) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i += 1) {
-    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function createZipArchive(filePaths, zipOutputPath) {
-  const localChunks = [];
-  const centralChunks = [];
-  let offset = 0;
-
-  for (const fp of filePaths) {
-    const fileData = fs.readFileSync(fp);
-    const compressed = zlib.deflateRawSync(fileData);
-    const nameBuf = Buffer.from(path.basename(fp), 'utf8');
-    const crc = crc32(fileData);
-
-    // Local file header (30 bytes + name)
-    const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4); // version needed
-    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
-    localHeader.writeUInt16LE(8, 8); // DEFLATE
-    localHeader.writeUInt16LE(0, 10); // mod time
-    localHeader.writeUInt16LE(0, 12); // mod date
-    localHeader.writeUInt32LE(crc, 14);
-    localHeader.writeUInt32LE(compressed.length, 18);
-    localHeader.writeUInt32LE(fileData.length, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28);
-
-    localChunks.push(localHeader, nameBuf, compressed);
-
-    // Central directory header (46 bytes + name)
-    const centralHeader = Buffer.alloc(46);
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4); // version made by
-    centralHeader.writeUInt16LE(20, 6); // version needed
-    centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
-    centralHeader.writeUInt16LE(8, 10); // DEFLATE
-    centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
-    centralHeader.writeUInt32LE(crc, 16);
-    centralHeader.writeUInt32LE(compressed.length, 20);
-    centralHeader.writeUInt32LE(fileData.length, 24);
-    centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30);
-    centralHeader.writeUInt16LE(0, 32);
-    centralHeader.writeUInt16LE(0, 34);
-    centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(0, 38);
-    centralHeader.writeUInt32LE(offset, 42);
-
-    centralChunks.push(centralHeader, nameBuf);
-    offset += localHeader.length + nameBuf.length + compressed.length;
-  }
-
-  const centralDir = Buffer.concat(centralChunks);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(filePaths.length, 8);
-  eocd.writeUInt16LE(filePaths.length, 10);
-  eocd.writeUInt32LE(centralDir.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  fs.writeFileSync(zipOutputPath, Buffer.concat([...localChunks, centralDir, eocd]));
-}
-
-/**
- * In-page visible interactive controls scanner for the "页面元素 -> 小模块映射表".
- */
-async function extractInteractiveInventory(page) {
-  return page.evaluate(() => {
-    const isVisible = (el) => {
-      if (!el) return false;
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
-        return false;
-      }
-      const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    };
-
-    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-
-    const getLabel = (el) => {
-      const aria = clean(el.getAttribute('aria-label'));
-      if (aria) return aria;
-      const title = clean(el.getAttribute('title'));
-      if (title) return title;
-      const text = clean(el.innerText || el.textContent);
-      if (text) return text;
-      const ph = clean(el.getAttribute('placeholder'));
-      if (ph) return ph;
-      return '';
-    };
-
-    const dedup = (arr, limit = 80) => {
-      const seen = new Set();
-      const out = [];
-      for (const item of arr) {
-        const key = JSON.stringify(item);
-        if (!seen.has(key)) {
-          seen.add(key);
-          out.push(item);
-          if (out.length >= limit) break;
-        }
-      }
-      return out;
-    };
-
-    const headings = dedup(
-      Array.from(document.querySelectorAll('h1, h2, h3'))
-        .filter(isVisible)
-        .map((el) => ({ tag: el.tagName.toLowerCase(), text: clean(el.innerText || el.textContent) }))
-        .filter((x) => x.text),
-      30,
-    );
-
-    const tabs = dedup(
-      Array.from(document.querySelectorAll('[role="tab"], .ant-tabs-tab, .el-tabs__item'))
-        .filter(isVisible)
-        .map((el) => ({
-          label: getLabel(el),
-          selected: el.getAttribute('aria-selected') === 'true' || el.classList.contains('active') || el.classList.contains('is-active'),
-          disabled: el.getAttribute('aria-disabled') === 'true' || Boolean(el.disabled),
-        }))
-        .filter((x) => x.label),
-      40,
-    );
-
-    const buttons = dedup(
-      Array.from(document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]'))
-        .filter(isVisible)
-        .map((el) => ({
-          label: getLabel(el) || clean(el.value) || '(无文本图标按钮)',
-          disabled: Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true',
-          hasPopup: el.getAttribute('aria-haspopup') || '',
-          expanded: el.getAttribute('aria-expanded') || '',
-        })),
-      80,
-    );
-
-    const links = dedup(
-      Array.from(document.querySelectorAll('a[href]'))
-        .filter(isVisible)
-        .map((el) => ({
-          label: getLabel(el),
-          href: el.getAttribute('href') || '',
-        }))
-        .filter((x) => x.label || x.href),
-      60,
-    );
-
-    const inputs = dedup(
-      Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="button"]):not([type="submit"]), textarea, select, [role="combobox"], [contenteditable="true"]'))
-        .filter(isVisible)
-        .map((el) => ({
-          tag: el.tagName.toLowerCase(),
-          type: el.getAttribute('type') || el.getAttribute('role') || '',
-          label: getLabel(el),
-          placeholder: clean(el.getAttribute('placeholder')),
-          disabled: Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true',
-          required: Boolean(el.required) || el.getAttribute('aria-required') === 'true',
-          maxLength: el.maxLength > 0 ? el.maxLength : null,
-        })),
-      60,
-    );
-
-    const menuTriggers = dedup(
-      Array.from(document.querySelectorAll('[aria-haspopup], [data-testid*="more"], [data-testid*="menu"], button, [role="button"]'))
-        .filter(isVisible)
-        .filter((el) => {
-          const lbl = getLabel(el);
-          const rawText = clean(el.innerText || el.textContent);
-          return Boolean(el.getAttribute('aria-haspopup'))
-            || /^(…|\.{3}|更多|more|操作)$/i.test(lbl)
-            || /^(…|\.{3})$/.test(rawText)
-            || /更多操作|more\s*(actions|options|menu)/i.test(lbl);
-        })
-        .map((el) => ({
-          label: getLabel(el) || '(菜单触发器)',
-          hasPopup: el.getAttribute('aria-haspopup') || 'menu',
-          expanded: el.getAttribute('aria-expanded') || '',
-        })),
-      40,
-    );
-
-    const dialogs = dedup(
-      Array.from(document.querySelectorAll('[role="dialog"], dialog[open], .ant-modal, .el-dialog'))
-        .filter(isVisible)
-        .map((el) => ({
-          label: clean(el.getAttribute('aria-label')) || clean(el.querySelector('h1,h2,h3,.ant-modal-title,.el-dialog__title')?.textContent) || '(可见弹窗)',
-        })),
-      10,
-    );
-
-    return {
-      url: window.location.href,
-      title: document.title,
-      headings,
-      tabs,
-      buttons,
-      links,
-      inputs,
-      menuTriggers,
-      dialogs,
-    };
-  });
-}
-
-function renderSummaryMarkdown(report) {
-  const lines = [
-    '# 被测页面实时走查报告',
-    '',
-    `- **模式**：\`${report.meta.mode}\``,
-    `- **目标 URL**：${report.meta.targetUrl}`,
-    `- **最终页面 URL**：${report.meta.finalUrl}`,
-    `- **页面标题**：${report.meta.pageTitle || '（无标题）'}`,
-    `- **走查时间**：${report.meta.startedAt}`,
-    `- **视口**：${report.meta.viewport.width}x${report.meta.viewport.height}`,
-    '',
-    '## 运行期异常与风险摘要',
-    '',
-    `| 指标 | 数量 |`,
-    `| --- | --- |`,
-    `| Console Error | ${report.consoleErrors.length} |`,
-    `| Console Warning | ${report.consoleWarnings.length} |`,
-    `| 未捕获 PageError | ${report.pageErrors.length} |`,
-    `| 失败 Network 请求（4xx/5xx/失败） | ${report.failedRequests.length} |`,
-    `| 采集截图数 | ${report.screenshots.length} |`,
-    '',
-  ];
-
-  if (report.consoleErrors.length > 0) {
-    lines.push('### Console Error 明细', '');
-    for (const err of report.consoleErrors.slice(0, 30)) {
-      lines.push(`- \`[${err.timestamp}]\` ${err.text}`);
-    }
-    lines.push('');
-  }
-
-  if (report.pageErrors.length > 0) {
-    lines.push('### 未捕获 PageError 明细', '');
-    for (const err of report.pageErrors.slice(0, 20)) {
-      lines.push(`- \`[${err.timestamp}]\` ${err.message}`);
-    }
-    lines.push('');
-  }
-
-  if (report.failedRequests.length > 0) {
-    lines.push('### 失败 Network 请求明细', '');
-    lines.push('| 类型 | 方法 | 状态 / 错误 | URL |');
-    lines.push('| --- | --- | --- | --- |');
-    for (const req of report.failedRequests.slice(0, 30)) {
-      lines.push(`| ${req.kind} | ${req.method} | ${req.status || req.errorText} | \`${req.url}\` |`);
-    }
-    lines.push('');
-  }
-
-  const inv = report.interactiveInventory;
-  if (inv) {
-    lines.push('## 首屏可见交互控件清单（供「页面元素 → 小模块映射表」使用）', '');
-    lines.push(`- **页签（${inv.tabs.length}）**：${inv.tabs.map((t) => `${t.label}${t.selected ? '(当前)' : ''}`).join('、') || '无'}`);
-    lines.push(`- **按钮（${inv.buttons.length}）**：${inv.buttons.slice(0, 25).map((b) => `${b.label}${b.disabled ? '[置灰]' : ''}`).join('、') || '无'}`);
-    lines.push(`- **输入框/选择器（${inv.inputs.length}）**：${inv.inputs.slice(0, 20).map((i) => i.label || i.placeholder || i.type || i.tag).join('、') || '无'}`);
-    lines.push(`- **菜单/下拉触发器（${inv.menuTriggers.length}）**：${inv.menuTriggers.slice(0, 20).map((m) => m.label).join('、') || '无'}`);
-    lines.push(`- **可见弹窗（${inv.dialogs.length}）**：${inv.dialogs.map((d) => d.label).join('、') || '无'}`);
-    lines.push('');
-  }
-
-  if (report.steps.length > 0) {
-    lines.push('## 走查步骤执行明细', '');
-    lines.push('| # | 步骤 | 状态 | 截图 | 摘要 / 提取结果 |');
-    lines.push('| --- | --- | --- | --- | --- |');
-    for (const s of report.steps) {
-      const detail = s.error
-        ? `❌ ${s.error}`
-        : (s.queryResult !== undefined ? JSON.stringify(s.queryResult) : (s.note || '完成'));
-      const safeDetail = String(detail).replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 180);
-      lines.push(`| ${s.index} | ${s.name} | ${s.status} | \`${s.screenshot || '-'}\` | ${safeDetail} |`);
-    }
-    lines.push('');
-  }
-
-  if (report.screenshots.length > 0) {
-    lines.push('## 走查截图列表', '');
-    for (const sc of report.screenshots) {
-      lines.push(`- \`${sc.filename}\`（${sc.label}）`);
-    }
-    if (report.screenshotsZip) {
-      lines.push('', `- **截图压缩包**：\`${report.screenshotsZip}\``);
-    }
-    lines.push('');
-  }
-
-  if (report.midsceneReportPath) {
-    lines.push(`## Midscene 可视化报告`, '', `- \`${report.midsceneReportPath}\``, '');
-  }
-
-  return `${lines.join('\n').trim()}\n`;
 }
 
 async function main() {
@@ -628,12 +278,13 @@ async function main() {
   }
 
   const { configUrl, configViewport, tasks } = loadTasksConfig(opts);
-  const targetUrl = opts.url || configUrl;
-  if (!targetUrl) {
+  const rawTargetUrl = opts.url || configUrl;
+  if (!rawTargetUrl) {
     console.error('[参数错误] 缺少目标页面 URL，请通过 --url <URL> 传入（或在 --tasks 配置文件中指定 url）。');
     process.exit(1);
   }
 
+  const targetUrl = validateHttpUrl(rawTargetUrl);
   const viewport = parseViewport(opts.viewport || configViewport || '1440x900');
 
   if (opts.mode === 'midscene') {
@@ -763,7 +414,6 @@ async function main() {
       console.log(`[登录态] 已保存至: ${savePath}`);
     }
 
-    // 入口采证截图（两种模式共用）
     const entryShot = await takeShot(page, 'entry-viewport', { fullPage: false });
     await takeShot(page, 'entry-fullpage', { fullPage: true });
     const interactiveInventory = await extractInteractiveInventory(page);

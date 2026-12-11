@@ -16,6 +16,7 @@ auth-state.json
 
 # Walkthrough & Midscene runtime outputs
 walkthrough-output/
+.walkthrough-sessions/
 midscene_run/
 playwright-report/
 test-results/
