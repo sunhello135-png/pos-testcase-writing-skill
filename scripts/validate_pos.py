@@ -24,6 +24,14 @@ PRIORITY_LEVEL_RE = re.compile(r"^🔴【(P0)】|^🟠【(P1)】|^🟡【(P2)】
 EXTRA_PRIORITY_RE = re.compile(r"(🔴【P0】|🟠【P1】|🟡【P2】|【P[012]】|\[P[012]\])")
 SCENARIO_NODE_RE = re.compile(r"^(正常场景|异常场景|边界场景)([（(]\d+[)）])?$")
 
+# 只匹配用例编号形态，保留标题正文中的业务值（例如 256 字节）。
+CASE_SUFFIX_RE = re.compile(
+    r"(?:[〔【［\[]\s*(?:[A-Z][A-Z0-9_]*[-_][\w.-]+|[A-Z]{2,}\d+|\d+)\s*[〕】］\]]|\s+[A-Z]{2,}-\d{2,})$"
+)
+ARCHIVE_SUFFIXES = ("（不计入执行集）", "(不计入执行集)")
+MARK_FIELDS = ("icon", "icons", "markers", "tag", "tags")
+
+
 PLACEHOLDER_PATTERNS = [
     re.compile(r"暂无标题"),
     re.compile(r"是否适用待评审"),
@@ -46,6 +54,7 @@ SOURCE_FILE_LINE_RE = re.compile(
 
 # 常见业务/产品缩写与词项白名单，避免把正常中文业务标题里的英文产品词误报为代码标识符
 ALLOWED_ENGLISH_TERMS = {
+    "WebP", "KiB", "MiB", "GiB", "TiB",
     "AI", "API", "APP", "App", "BVA", "CLI", "CSV", "DB", "DOC", "DOCX",
     "E2E", "EP", "ESC", "Esc", "Excel", "Feishu", "Git", "GitHub", "Google",
     "HTML", "HTTP", "HTTPS", "ID", "iOS", "JSON", "JWT", "Lark", "Linux",
@@ -94,13 +103,18 @@ def get_title(node: dict[str, Any]) -> str:
     return raw if isinstance(raw, str) else ""
 
 
+def inline_marks(title: str) -> list[str]:
+    # 正文中的表情可能只是输入样本，只有标题开头的标记参与宿主对账。
+    return re.findall(r"[✅❌⭐]", re.match(r"^[✅❌⭐️\s]*", title).group())
+
+
 def has_icons(node: dict[str, Any]) -> bool:
-    for key in ("icon", "icons", "markers", "tag", "tags"):
+    for key in MARK_FIELDS:
         val = node.get(key)
         if val:
             return True
     title = get_title(node)
-    return "✅" in title
+    return bool(inline_marks(title))
 
 
 def is_field_node(title: str) -> bool:
@@ -109,9 +123,9 @@ def is_field_node(title: str) -> bool:
 
 def is_case_node(node: dict[str, Any], parent_title: str) -> bool:
     title = get_title(node).strip()
-    if PRIORITY_PREFIX_RE.match(title):
+    if PRIORITY_PREFIX_RE.match(title.lstrip("✅❌⭐️ ")):
         return True
-    if SCENARIO_NODE_RE.match(parent_title.strip()) and not is_field_node(title) and not title.startswith("说明："):
+    if SCENARIO_NODE_RE.match(parent_title.strip()) and not is_field_node(title) and not title.startswith(("说明：", "逻辑：")):
         return True
     children = get_children(node)
     if children and any(re.match(r"^(前置|操作|预期)\s*[:：]", get_title(c).strip()) for c in children):
@@ -119,7 +133,7 @@ def is_case_node(node: dict[str, Any], parent_title: str) -> bool:
     return False
 
 
-def walk_tree(root: dict[str, Any]) -> dict[str, Any]:
+def walk_tree(root: dict[str, Any], archive_titles: tuple[str, ...] = ()) -> dict[str, Any]:
     """Walk the entire tree and collect nodes, structural errors, scenarios, and cases."""
     nodes_by_id: dict[str, dict[str, Any]] = {}
     id_counts: Counter[str] = Counter()
@@ -141,6 +155,10 @@ def walk_tree(root: dict[str, Any]) -> dict[str, Any]:
         title_stripped = title.strip()
         declared_parent = node.get("parent")
         path_titles = [get_title(a).strip() for a in ancestors] + [title_stripped]
+        archived = any(
+            title in archive_titles or title.endswith(ARCHIVE_SUFFIXES)
+            for title in path_titles
+        )
         path_str = " → ".join(t for t in path_titles if t)
 
         if node_id:
@@ -153,6 +171,8 @@ def walk_tree(root: dict[str, Any]) -> dict[str, Any]:
                     "actual_parent": expected_parent_id,
                     "path": path_str,
                     "has_icon": has_icons(node),
+                    "marks": {k: node[k] for k in (*MARK_FIELDS, "style", "callout") if node.get(k)},
+                    "inline_marks": inline_marks(title),
                 }
         else:
             parent_mismatches.append({"id": "(missing)", "path": path_str, "reason": "节点缺少 id"})
@@ -173,21 +193,21 @@ def walk_tree(root: dict[str, Any]) -> dict[str, Any]:
             icon_node_ids.add(node_id)
 
         for pat in PLACEHOLDER_PATTERNS:
-            if pat.search(title_stripped):
+            if not archived and pat.search(title_stripped):
                 placeholders.append({"id": node_id, "title": title_stripped, "path": path_str})
                 break
 
         children = get_children(node)
 
         scen_match = SCENARIO_NODE_RE.match(title_stripped)
-        if scen_match:
+        if scen_match and not archived:
             if scen_match.group(2):
                 scenario_with_count.append({"id": node_id, "title": title_stripped, "path": path_str})
             if len(children) == 0:
                 empty_scenario_groups.append({"id": node_id, "title": title_stripped, "path": path_str})
 
         parent_title = get_title(ancestors[-1]) if ancestors else ""
-        if ancestors and is_case_node(node, parent_title):
+        if ancestors and not archived and is_case_node(node, parent_title):
             scenario_name = parent_title.strip() if SCENARIO_NODE_RE.match(parent_title.strip()) else ""
             if scenario_name and len(ancestors) >= 2:
                 small_module_node = ancestors[-2]
@@ -198,7 +218,7 @@ def walk_tree(root: dict[str, Any]) -> dict[str, Any]:
             cases.append(
                 {
                     "id": node_id,
-                    "title": title_stripped,
+                    "title": title_stripped.lstrip("✅❌⭐️ "),
                     "path": path_str,
                     "scenario": scenario_name,
                     "small_module_id": str(small_module_node.get("id", "")),
@@ -228,7 +248,7 @@ def walk_tree(root: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def detect_title_noise(raw_title: str) -> list[str]:
+def detect_title_noise(raw_title: str, business_terms: tuple[str, ...] = ()) -> list[str]:
     reasons: list[str] = []
     m = PRIORITY_PREFIX_RE.match(raw_title)
     bare = raw_title[m.end():].strip() if m else raw_title.strip()
@@ -244,6 +264,9 @@ def detect_title_noise(raw_title: str) -> list[str]:
             reasons.append("标题含参数或位置尾巴")
             break
 
+    if CASE_SUFFIX_RE.search(bare):
+        reasons.append("标题末尾含用例编号")
+
     if SOURCE_FILE_LINE_RE.search(bare):
         reasons.append("标题含源码文件名或行号")
 
@@ -251,7 +274,7 @@ def detect_title_noise(raw_title: str) -> list[str]:
     bad_identifiers: list[str] = []
     for regex in (CAMEL_OR_PASCAL_CODE_RE, UPPER_SNAKE_CONST_RE, LOWER_SNAKE_ENUM_RE):
         for token in regex.findall(bare):
-            if token not in ALLOWED_ENGLISH_TERMS:
+            if token not in ALLOWED_ENGLISH_TERMS and token not in business_terms:
                 bad_identifiers.append(token)
     if bad_identifiers:
         reasons.append(f"标题疑似含代码标识符/原始枚举: {', '.join(sorted(set(bad_identifiers)))}")
@@ -274,6 +297,7 @@ def get_priority(raw_title: str) -> str | None:
 def audit_cases(
     cases: list[dict[str, Any]],
     scope_case_ids: set[str] | None,
+    business_terms: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Run quantitative case quality checks on in-scope cases (all or newly added/changed)."""
     title_noise_issues: list[dict[str, Any]] = []
@@ -315,7 +339,7 @@ def audit_cases(
             continue
         scoped_count += 1
 
-        noise = detect_title_noise(c["title"])
+        noise = detect_title_noise(c["title"], business_terms)
         if noise:
             title_noise_issues.append({"id": c["id"], "title": c["title"], "reasons": noise})
 
@@ -323,9 +347,9 @@ def audit_cases(
         if bare_len > 30:
             long_title_warnings.append({"id": c["id"], "title": c["title"], "length": bare_len})
 
-        if c["scenario"].startswith("边界场景") and prio in ("P0", "P1"):
+        if c["scenario"].startswith(("异常场景", "边界场景")) and prio != "P2":
             priority_rule_issues.append(
-                {"id": c["id"], "title": c["title"], "reason": f"边界场景固定归 P2，当前为 {prio}"}
+                {"id": c["id"], "title": c["title"], "reason": f"异常和边界场景固定归 P2，当前为 {prio}"}
             )
 
         child_titles = [get_title(ch).strip() for ch in c["children"]]
@@ -339,6 +363,14 @@ def audit_cases(
         empty_fields: list[str] = []
         expect_text = ""
 
+        # 三字段仍须位于最前面。兼容旧库中已有的样本和核对材料。
+        for child in reversed(c["children"][3:]):
+            label = get_title(child).strip()
+            if not re.fullmatch(r"(测试数据|核对说明|补充)(?:[:：].*)?", label, re.DOTALL):
+                break
+            if not get_children(child) and not re.search(r"[:：]\s*\S", label):
+                break
+            non_note_children.pop()
         for t in non_note_children:
             fm = re.match(r"^(前置|操作|预期)\s*[:：]\s*(.*)$", t, flags=re.DOTALL)
             if fm:
@@ -418,6 +450,15 @@ def compare_with_host(host_walk: dict[str, Any], target_walk: dict[str, Any]) ->
         if nid not in target_walk["icon_node_ids"]
     ]
 
+    changed_marks = [
+        {"id": nid, "title": info["title"]}
+        for nid, info in host_nodes.items()
+        if (info["marks"] or info["inline_marks"])
+        and (nid not in target_nodes or any(
+            info[key] != target_nodes[nid][key] for key in ("marks", "inline_marks")
+        ))
+    ]
+
     host_ids = set(host_nodes.keys())
     new_node_ids = {nid for nid in target_nodes if nid not in host_ids}
     modified_ids = {m["id"] for m in modified_titles}
@@ -433,6 +474,7 @@ def compare_with_host(host_walk: dict[str, Any], target_walk: dict[str, Any]) ->
         "modified_original_titles": modified_titles,
         "reparented_original_nodes": reparented_nodes,
         "lost_original_icons": lost_icons,
+        "changed_original_marks": changed_marks,
         "new_node_ids": new_node_ids,
         "modified_ids": modified_ids,
     }
@@ -503,11 +545,16 @@ def render_text_report(result: dict[str, Any]) -> str:
         ("同小模块重名（忽略优先级前缀）", details["duplicate_in_small_module"]),
         ("三字段不完整或顺序异常", details["field_issues"]),
         ("单条用例挂备注违规", details["per_case_note_issues"]),
-        ("优先级规则冲突（如边界场景非 P2）", details["priority_rule_issues"]),
+        ("优先级规则冲突（如异常和边界场景非 P2）", details["priority_rule_issues"]),
         ("提醒：标题超过 30 字（非阻塞，建议精简至 12–25 字）", details["long_title_warnings"]),
         ("提醒：预期未命中标准 A 记法（建议核查）", details["a_notation_warnings"]),
         ("提醒：场景节点带用例数括号（建议仅写场景名）", details["scenario_with_count"]),
     ]
+    if result["host_diff"]:
+        detail_sections.extend([
+            ("原标记丢失", result["host_diff"]["lost_original_icons"]),
+            ("原标记内容变化", result["host_diff"]["changed_original_marks"]),
+        ])
     for sec_title, items in detail_sections:
         if not items:
             continue
@@ -539,6 +586,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="已获用户授权删改宿主节点时传入：仍报告原节点丢失/改名清单，但不因此返回非零退出码",
     )
+    parser.add_argument("--archive-title", action="append", default=[],
+                        help="排除执行统计的归档分组全名，可重复传入。保留结构与标记校验")
+    parser.add_argument("--business-term", action="append", default=[],
+                        help="本项目实际使用的业务专名，跳过该词的代码标识符误报，可重复传入")
     parser.add_argument("--format", choices=("text", "json"), default="text", help="输出格式（默认 text）")
     return parser
 
@@ -559,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ERROR] 目标 .pos 解析失败: {exc}", file=sys.stderr)
         return 1
 
-    target_walk = walk_tree(target_root)
+    target_walk = walk_tree(target_root, tuple(args.archive_title))
 
     host_diff: dict[str, Any] | None = None
     scope_node_ids: set[str] | None = None
@@ -576,17 +627,20 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"[ERROR] 宿主 .pos 解析失败: {exc}", file=sys.stderr)
             return 1
-        host_walk = walk_tree(host_root)
+        host_walk = walk_tree(host_root, tuple(args.archive_title))
         host_diff = compare_with_host(host_walk, target_walk)
         if not args.check_all:
             scope_node_ids = host_diff["new_node_ids"] | host_diff["modified_ids"]
+            scope_node_ids.update(item["id"] for item in host_diff["reparented_original_nodes"])
             # A case is in scope if the case node itself or any of its direct children is new/modified
             scope_case_ids = set()
             for c in target_walk["cases"]:
-                if c["id"] in scope_node_ids or any(str(ch.get("id", "")) in scope_node_ids for ch in c["children"]):
+                parent_id = target_walk["nodes_by_id"].get(c["id"], {}).get("actual_parent")
+                if (c["id"] in scope_node_ids or parent_id in scope_node_ids
+                        or any(str(ch.get("id", "")) in scope_node_ids for ch in c["children"])):
                     scope_case_ids.add(c["id"])
 
-    case_audit = audit_cases(target_walk["cases"], scope_case_ids)
+    case_audit = audit_cases(target_walk["cases"], scope_case_ids, tuple(args.business_term))
 
     # Filter empty scenario groups & placeholders to in-scope nodes when comparing against host (unless --check-all)
     if scope_node_ids is not None:
@@ -608,15 +662,18 @@ def main(argv: list[str] | None = None) -> int:
         {"name": "同小模块重名（去优先级前缀）", "actual": len(case_audit["duplicate_in_small_module"]), "expected": "= 0", "ok": len(case_audit["duplicate_in_small_module"]) == 0},
         {"name": "三字段完整率（前置/操作/预期）", "actual": f"{case_audit['three_field_completeness_pct']}%", "expected": "= 100%", "ok": len(case_audit["field_issues"]) == 0},
         {"name": "单条用例备注节点", "actual": len(case_audit["per_case_note_issues"]), "expected": "= 0", "ok": len(case_audit["per_case_note_issues"]) == 0},
-        {"name": "边界场景非 P2 冲突", "actual": len(case_audit["priority_rule_issues"]), "expected": "= 0", "ok": len(case_audit["priority_rule_issues"]) == 0},
+        {"name": "异常和边界场景非 P2 冲突", "actual": len(case_audit["priority_rule_issues"]), "expected": "= 0", "ok": len(case_audit["priority_rule_issues"]) == 0},
     ]
+
+    if host_diff is not None:
+        gates.append({"name": "原标记丢失", "actual": len(host_diff["lost_original_icons"]), "expected": "= 0", "ok": not host_diff["lost_original_icons"]})
+        gates.append({"name": "原标记内容变化", "actual": len(host_diff["changed_original_marks"]), "expected": "= 0", "ok": not host_diff["changed_original_marks"]})
 
     if host_diff is not None and not args.allow_host_mutations:
         gates.extend(
             [
                 {"name": "宿主原节点丢失", "actual": len(host_diff["missing_original_nodes"]), "expected": "= 0", "ok": len(host_diff["missing_original_nodes"]) == 0},
                 {"name": "宿主原节点标题被改", "actual": len(host_diff["modified_original_titles"]), "expected": "= 0", "ok": len(host_diff["modified_original_titles"]) == 0},
-                {"name": "宿主原节点图标丢失", "actual": len(host_diff["lost_original_icons"]), "expected": "= 0", "ok": len(host_diff["lost_original_icons"]) == 0},
             ]
         )
 
@@ -628,6 +685,7 @@ def main(argv: list[str] | None = None) -> int:
 
     result = {
         "target_file": str(target_path),
+        "project_options": {"archive_titles": args.archive_title, "business_terms": args.business_term},
         "host_file": args.host,
         "passed": passed,
         "verification_scope": "offline_only_not_processon_import_verified",
